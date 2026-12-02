@@ -130,10 +130,13 @@ impl ProgressView {
         let popup_area = centered_rect(90, 80, area);
         Clear.render(popup_area, buf);
 
+        // This runs on every frame and a sync can report tens of thousands of
+        // files, so borrow the entries instead of cloning them, and only
+        // format the rows that actually fit on screen (see below).
         let fp = app.file_progress.try_read().unwrap();
-        let files: Vec<FileEntry> = fp
+        let files: Vec<&FileEntry> = fp
             .get(&self.key)
-            .map(|m| m.values().cloned().collect())
+            .map(|m| m.values().collect())
             .unwrap_or_default();
 
         // "Sides" replaces the old raw "Direction" (srcFs -> dstFs) column: for
@@ -154,7 +157,12 @@ impl ProgressView {
                 .fg(Color::Cyan),
         );
 
-        let filtered_files: Vec<_> = files
+        let query = if self.search_query.contains('*') || self.search_query.contains('?') {
+            self.search_query.clone()
+        } else {
+            format!("*{}*", self.search_query)
+        };
+        let filtered_files: Vec<&FileEntry> = files
             .into_iter()
             .filter(|f| {
                 let status = f.combined_status();
@@ -165,24 +173,26 @@ impl ProgressView {
                     None => true,
                 };
 
-                let matches_search = if self.search_query.is_empty() {
-                    true
-                } else {
-                    let query =
-                        if self.search_query.contains('*') || self.search_query.contains('?') {
-                            self.search_query.clone()
-                        } else {
-                            format!("*{}*", self.search_query)
-                        };
-                    wildcard_match(&query, &f.name)
-                };
+                let matches_search =
+                    self.search_query.is_empty() || wildcard_match(&query, &f.name);
 
                 matches_status && matches_search
             })
             .collect();
 
-        let mut data_rows = Vec::new();
-        for f in filtered_files {
+        let inner_height = popup_area.height.saturating_sub(2) as usize;
+        let visible_data_rows_count = inner_height.saturating_sub(1);
+
+        let total_data_rows = filtered_files.len();
+        let max_offset = total_data_rows.saturating_sub(visible_data_rows_count);
+        let offset = self.scroll_offset.min(max_offset);
+
+        let mut visible_data_rows = Vec::with_capacity(visible_data_rows_count);
+        for f in filtered_files
+            .into_iter()
+            .skip(offset)
+            .take(visible_data_rows_count)
+        {
             let status = f.combined_status();
             let sides = f.direction_icons();
 
@@ -225,7 +235,7 @@ impl ProgressView {
                 _ => Style::default().fg(Color::Yellow),
             };
 
-            data_rows.push(
+            visible_data_rows.push(
                 Row::new(vec![
                     Cell::from(f.name.clone()),
                     Cell::from(sides),
@@ -237,19 +247,6 @@ impl ProgressView {
                 .style(status_style),
             );
         }
-
-        let inner_height = popup_area.height.saturating_sub(2) as usize;
-        let visible_data_rows_count = inner_height.saturating_sub(1);
-
-        let total_data_rows = data_rows.len();
-        let max_offset = total_data_rows.saturating_sub(visible_data_rows_count);
-        let offset = self.scroll_offset.min(max_offset);
-
-        let visible_data_rows: Vec<_> = data_rows
-            .into_iter()
-            .skip(offset)
-            .take(visible_data_rows_count)
-            .collect();
 
         let mut all_rows = vec![header_row];
         all_rows.extend(visible_data_rows);

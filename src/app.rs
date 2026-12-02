@@ -26,6 +26,16 @@ use tokio::task::JoinSet;
 use tracing::{error, info};
 use uuid::Uuid;
 
+/// HTTP client for rclone's rc API. Jobs are started with `_async: true`, so
+/// every call should answer quickly. Without a timeout, a request rclone
+/// never answers would leave its sync stuck at Syncing for good.
+fn rc_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .unwrap_or_default()
+}
+
 pub fn expand_tilde(path: PathBuf) -> PathBuf {
     let path_str = path.to_string_lossy();
     if path_str.starts_with("~/") {
@@ -97,6 +107,25 @@ pub struct App {
     /// Per sync pair, the merged per-file progress (one row per filename, with
     /// forward/reverse direction tracked inside `FileEntry` for bisync).
     pub file_progress: Arc<RwLock<HashMap<Uuid, HashMap<String, FileEntry>>>>,
+    /// Keys of the sync pairs that are queued or syncing. A pair stays in here
+    /// until its job has ended, however it ends, so a new start (Ctrl+S) skips
+    /// it instead of launching a second job. Unlike `SyncPairUi::status`, this
+    /// does not depend on progress events arriving.
+    running: Arc<std::sync::Mutex<HashSet<Uuid>>>,
+}
+
+/// Removes a sync pair's key from [`App::running`] when dropped, so the pair
+/// can be started again even if its task panics.
+struct RunningGuard {
+    running: Arc<std::sync::Mutex<HashSet<Uuid>>>,
+    key: Uuid,
+}
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        running.remove(&self.key);
+    }
 }
 
 impl Default for App {
@@ -129,6 +158,7 @@ impl Default for App {
             config_path: PathBuf::from("config.toml"),
             rclone_version: Arc::new(RwLock::new("Checking...".to_string())),
             file_progress: Arc::new(RwLock::new(HashMap::new())),
+            running: Arc::new(std::sync::Mutex::new(HashSet::new())),
         }
     }
 }
@@ -149,12 +179,25 @@ impl App {
         }
         let bin = rclone_cfg.bin.clone();
         drop(rclone_cfg);
-        let child = Command::new(&bin)
+        let mut child = Command::new(&bin)
             .args(&args)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
             .context("Failed to start rclone rcd")?;
+        // rclone logs to stderr. Nothing else reads this pipe, so once its
+        // small OS buffer is full, rclone blocks on its next log line and
+        // every running sync (and the rc API) stalls. Keep it drained and
+        // pass the lines on to our own log.
+        if let Some(stderr) = child.stderr.take() {
+            tokio::spawn(async move {
+                use tokio::io::AsyncBufReadExt;
+                let mut lines = tokio::io::BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    info!(target: "rclone", "{}", line);
+                }
+            });
+        }
         self.rcd_child = Some(child);
         Ok(())
     }
@@ -216,7 +259,7 @@ impl App {
         tokio::spawn(async move {
             // Give rcd a moment to boot up
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            let client = reqwest::Client::new();
+            let client = rc_client();
             let rc_url = "http://127.0.0.1:5572";
 
             // Retry a few times in case rcd is still starting
@@ -243,73 +286,90 @@ impl App {
 
         while !self.should_quit {
             terminal.draw(|frame| frame.render_widget(&self, frame.area()))?;
-            match self.events.next().await? {
-                Event::Tick => self.tick().await,
-                Event::Crossterm(event) => match event {
-                    crossterm::event::Event::Key(key_event)
-                        if key_event.kind == crossterm::event::KeyEventKind::Press =>
-                    {
-                        self.handle_key_events(key_event)?
-                    }
-                    crossterm::event::Event::Paste(text) => match &mut self.popup {
-                        Some(popup) => popup.handle_paste(&text),
-                        None => self.active_view.handle_paste(&text),
-                    },
-                    _ => {}
-                },
-                Event::App(app_event) => match app_event {
-                    AppEvent::SelectAll => self.toggle_all(),
-                    AppEvent::Next => self.next(),
-                    AppEvent::Previous => self.previous(),
-                    AppEvent::Select => self.toggle_select().await,
-                    AppEvent::Synchronize => self.sync_selected(),
-                    AppEvent::Quit => self.quit(),
-                },
-                Event::Progress(state) => self.handle_progress(state).await,
-                Event::FileProgress(state) => {
-                    let mut fp = self.file_progress.write().await;
-                    let files = fp.entry(state.key).or_insert_with(HashMap::new);
+            // Handle everything that's already queued before drawing again.
+            // Drawing once per event lets ticks and progress polls pile up
+            // whenever a frame is slow (e.g. the progress popup of a large
+            // sync), and key presses then wait behind that backlog, so the
+            // UI looks frozen.
+            let event = self.events.next().await?;
+            self.handle_event(event).await?;
+            while !self.should_quit {
+                let Some(event) = self.events.try_next() else {
+                    break;
+                };
+                self.handle_event(event).await?;
+            }
+        }
+        self.stop_rcd().await;
+        Ok(())
+    }
 
-                    // Merge both the in-progress and finished reports into one
-                    // row per filename. FileEntry::apply keeps the forward and
-                    // reverse directions separate internally, so a bisync file
-                    // that's "Checked ->" and currently "Checking <-" doesn't
-                    // clobber itself, and settles to a single combined status
-                    // once both directions land.
-                    for t in state.transferring.iter().chain(state.transferred.iter()) {
-                        let entry = files.entry(t.name.clone()).or_insert_with(|| FileEntry {
-                            name: t.name.clone(),
-                            ..Default::default()
-                        });
-                        // `bidirectional` reflects the sync pair's operation
-                        // type, not just whichever direction happened to
-                        // report data - a file that only ever needed copying
-                        // one way is still part of a two-way operation, and
-                        // should keep showing that in the TUI.
-                        entry.bidirectional = entry.bidirectional || state.bidirectional;
-                        entry.apply(t);
-                    }
+    async fn handle_event(&mut self, event: Event) -> Result<()> {
+        match event {
+            Event::Tick => self.tick().await,
+            Event::Crossterm(event) => match event {
+                crossterm::event::Event::Key(key_event)
+                    if key_event.kind == crossterm::event::KeyEventKind::Press =>
+                {
+                    self.handle_key_events(key_event)?
+                }
+                crossterm::event::Event::Paste(text) => match &mut self.popup {
+                    Some(popup) => popup.handle_paste(&text),
+                    None => self.active_view.handle_paste(&text),
+                },
+                _ => {}
+            },
+            Event::App(app_event) => match app_event {
+                AppEvent::SelectAll => self.toggle_all(),
+                AppEvent::Next => self.next(),
+                AppEvent::Previous => self.previous(),
+                AppEvent::Select => self.toggle_select().await,
+                AppEvent::Synchronize => self.sync_selected(),
+                AppEvent::Quit => self.quit(),
+            },
+            Event::Progress(state) => self.handle_progress(state).await,
+            Event::FileProgress(state) => {
+                let mut fp = self.file_progress.write().await;
+                let files = fp.entry(state.key).or_insert_with(HashMap::new);
 
-                    // Anything still shown as active but absent from this
-                    // poll's in-progress list has finished; its completion
-                    // report may have been pruned from core/transferred
-                    // before we saw it, so settle it here.
-                    let active: HashSet<(&str, Direction)> = state
-                        .transferring
-                        .iter()
-                        .map(|t| (t.name.as_str(), t.direction))
-                        .collect();
-                    for entry in files.values_mut() {
-                        for dir in [Direction::Forward, Direction::Reverse] {
-                            if !active.contains(&(entry.name.as_str(), dir)) {
-                                entry.settle(dir);
-                            }
+                // Merge both the in-progress and finished reports into one
+                // row per filename. FileEntry::apply keeps the forward and
+                // reverse directions separate internally, so a bisync file
+                // that's "Checked ->" and currently "Checking <-" doesn't
+                // clobber itself, and settles to a single combined status
+                // once both directions land.
+                for t in state.transferring.iter().chain(state.transferred.iter()) {
+                    let entry = files.entry(t.name.clone()).or_insert_with(|| FileEntry {
+                        name: t.name.clone(),
+                        ..Default::default()
+                    });
+                    // `bidirectional` reflects the sync pair's operation
+                    // type, not just whichever direction happened to
+                    // report data - a file that only ever needed copying
+                    // one way is still part of a two-way operation, and
+                    // should keep showing that in the TUI.
+                    entry.bidirectional = entry.bidirectional || state.bidirectional;
+                    entry.apply(t);
+                }
+
+                // Anything still shown as active but absent from this
+                // poll's in-progress list has finished; its completion
+                // report may have been pruned from core/transferred
+                // before we saw it, so settle it here.
+                let active: HashSet<(&str, Direction)> = state
+                    .transferring
+                    .iter()
+                    .map(|t| (t.name.as_str(), t.direction))
+                    .collect();
+                for entry in files.values_mut() {
+                    for dir in [Direction::Forward, Direction::Reverse] {
+                        if !active.contains(&(entry.name.as_str(), dir)) {
+                            entry.settle(dir);
                         }
                     }
                 }
             }
         }
-        self.stop_rcd().await;
         Ok(())
     }
 
@@ -377,8 +437,7 @@ impl App {
                     // flag the files named in the job's error log instead.
                     if let Some(files) = self.file_progress.write().await.get_mut(&t.key) {
                         for line in t.msg.lines() {
-                            let Some((_, "ERROR", msg)) =
-                                crate::views::error::parse_log_line(line)
+                            let Some((_, "ERROR", msg)) = crate::views::error::parse_log_line(line)
                             else {
                                 continue;
                             };
@@ -485,50 +544,82 @@ impl App {
         Ok(self)
     }
 
-    pub fn sync_selected(&self) {
-        // Immediately update selected pairs to Queued
-        if let Ok(sp_lock) = self.sync_pairs.try_read() {
-            for pair_arc in sp_lock.iter() {
-                if let Ok(mut pair) = pair_arc.try_write() {
-                    if pair.selected {
-                        pair.status = SyncStatus::Queued;
-                    }
-                }
+    /// Claims the selected sync pairs that aren't queued or syncing yet: adds
+    /// their keys to `running`, marks them Queued and returns them, each with
+    /// the guard that releases its claim. Pairs that are already running are
+    /// skipped and keep their status.
+    fn claim_selected(&self) -> Vec<(Arc<RwLock<SyncPairUi>>, RunningGuard)> {
+        let Ok(sp_lock) = self.sync_pairs.try_read() else {
+            return Vec::new();
+        };
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        let mut claimed = Vec::new();
+        for pair_arc in sp_lock.iter() {
+            let Ok(mut pair) = pair_arc.try_write() else {
+                continue;
+            };
+            if !pair.selected || !running.insert(pair.key) {
+                continue;
             }
+            pair.status = SyncStatus::Queued;
+            let guard = RunningGuard {
+                running: self.running.clone(),
+                key: pair.key,
+            };
+            claimed.push((pair_arc.clone(), guard));
+        }
+        claimed
+    }
+
+    pub fn sync_selected(&self) {
+        // Chosen now, at the key press, so pairs that are already running are
+        // left alone instead of being started a second time.
+        let targets = self.claim_selected();
+        if targets.is_empty() {
+            return;
         }
 
-        let sync_pairs = self.sync_pairs.clone();
         let rclone = self.rclone.clone();
         let sender = self.events.sender();
 
         tokio::spawn(async move {
-            let (targets, rclone_config) = {
-                let sp_lock = sync_pairs.read().await;
-                let rc_lock = rclone.read().await;
-                let targets: Vec<_> = sp_lock
-                    .iter()
-                    .filter(|v| v.try_read().map_or(false, |r| r.selected))
-                    .cloned()
-                    .collect();
-                (targets, rc_lock.clone())
-            };
-
-            for chunk in targets.chunks(3) {
+            let rclone_config = rclone.read().await.clone();
+            let mut targets = targets.into_iter().peekable();
+            while targets.peek().is_some() {
                 let mut set = tokio::task::JoinSet::new();
-                for pair_arc in chunk {
+                for (pair_arc, guard) in targets.by_ref().take(3) {
                     let sender = sender.clone();
                     let rclone_config = rclone_config.clone();
-                    let pair_arc = pair_arc.clone();
                     set.spawn(async move {
+                        // Released when this task ends, also on error or panic.
+                        let _guard = guard;
                         let (key, sync_data) = {
-                            let guard = pair_arc.read().await;
-                            (guard.key.clone(), guard.sync_pair.clone())
+                            let pair = pair_arc.read().await;
+                            (pair.key, pair.sync_pair.clone())
                         };
-                        SyncPairConfig::execute_sync(key, sync_data, rclone_config, Some(sender))
-                            .await
+                        let result = SyncPairConfig::execute_sync(
+                            key,
+                            sync_data,
+                            rclone_config,
+                            Some(sender.clone()),
+                        )
+                        .await;
+                        // Some failures (rc unreachable, unexpected response)
+                        // return early without reporting, which would leave the
+                        // row showing Queued/Syncing forever.
+                        if let Err(e) = result {
+                            error!("Sync of {} failed: {:#}", key, e);
+                            let _ = sender.send(Event::Progress(
+                                ErrorState {
+                                    key,
+                                    msg: format!("{:#}", e),
+                                }
+                                .into(),
+                            ));
+                        }
                     });
                 }
-                while let Some(_) = set.join_next().await {}
+                while set.join_next().await.is_some() {}
             }
         });
     }
@@ -1229,7 +1320,7 @@ impl SyncPairConfig {
         }
 
         let rc_url = "http://localhost:5572";
-        let client = reqwest::Client::new();
+        let client = rc_client();
         let mut source = expand_tilde(PathBuf::from(&sync_pair.source));
         let mut destination = expand_tilde(PathBuf::from(&sync_pair.destination));
         let mut includes = sync_pair.includes.clone().unwrap_or_default();
@@ -1499,6 +1590,38 @@ mod tests {
             ("music", SyncType::Copy, SyncStatus::Error),
             ("archive", SyncType::Sync, SyncStatus::Idle),
         ])
+    }
+
+    #[tokio::test]
+    async fn start_skips_pairs_that_are_already_running() {
+        let app = sample();
+        let pairs: Vec<_> = app.sync_pairs.try_read().unwrap().clone();
+        for pair in &pairs {
+            pair.try_write().unwrap().selected = true;
+        }
+        // "photos" is mid-sync; "music" is not selected.
+        pairs[2].try_write().unwrap().selected = false;
+        let photos_key = pairs[0].try_read().unwrap().key;
+        pairs[0].try_write().unwrap().status = SyncStatus::Syncing;
+        app.running.lock().unwrap().insert(photos_key);
+
+        let claimed = app.claim_selected();
+        let claimed_names: Vec<_> = claimed
+            .iter()
+            .map(|(p, _)| p.try_read().unwrap().sync_pair.name.clone())
+            .collect();
+        assert_eq!(claimed_names, ["Docs", "archive"]);
+        assert_eq!(pairs[0].try_read().unwrap().status, SyncStatus::Syncing);
+        assert_eq!(pairs[1].try_read().unwrap().status, SyncStatus::Queued);
+        assert_eq!(pairs[3].try_read().unwrap().status, SyncStatus::Queued);
+
+        // A second start while they run claims nothing.
+        assert!(app.claim_selected().is_empty());
+
+        // Once their jobs end, the pairs can be started again.
+        drop(claimed);
+        assert_eq!(*app.running.lock().unwrap(), HashSet::from([photos_key]));
+        assert_eq!(app.claim_selected().len(), 2);
     }
 
     #[test]

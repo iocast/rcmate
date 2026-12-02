@@ -7,8 +7,8 @@ use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{
-        Block, Borders, Clear, Padding, Paragraph, Scrollbar, ScrollbarOrientation,
-        ScrollbarState, StatefulWidget, Widget,
+        Block, Borders, Clear, Padding, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+        StatefulWidget, Widget,
     },
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -114,7 +114,10 @@ impl ErrorView {
                     " ✗ Error ",
                     Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(format!("· {} ", self.name), Style::default().fg(Color::White)),
+                Span::styled(
+                    format!("· {} ", self.name),
+                    Style::default().fg(Color::White),
+                ),
             ]))
             .style(Style::default().bg(Color::Black));
         let inner = block.inner(popup_area);
@@ -141,8 +144,14 @@ impl ErrorView {
         self.page_size.store(visible, Ordering::Relaxed);
         let offset = self.scroll.min(max_scroll);
 
-        Paragraph::new(lines.into_iter().skip(offset).take(visible).collect::<Vec<_>>())
-            .render(text_area, buf);
+        Paragraph::new(
+            lines
+                .into_iter()
+                .skip(offset)
+                .take(visible)
+                .collect::<Vec<_>>(),
+        )
+        .render(text_area, buf);
 
         if max_scroll > 0 {
             let mut state = ScrollbarState::new(max_scroll + 1)

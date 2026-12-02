@@ -9,7 +9,9 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, StatefulWidget, Widget},
+    widgets::{
+        Block, Borders, Clear, List, ListItem, ListState, Paragraph, StatefulWidget, Widget,
+    },
 };
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -156,8 +158,8 @@ impl SyncPairFormView {
         if self.type_dropdown_open {
             match key_event.code {
                 KeyCode::Up => {
-                    self.type_highlight = (self.type_highlight + SYNC_TYPES.len() - 1)
-                        % SYNC_TYPES.len();
+                    self.type_highlight =
+                        (self.type_highlight + SYNC_TYPES.len() - 1) % SYNC_TYPES.len();
                 }
                 KeyCode::Down => {
                     self.type_highlight = (self.type_highlight + 1) % SYNC_TYPES.len();
@@ -402,7 +404,11 @@ impl SyncPairFormView {
         let line = Line::from(vec![
             Span::raw(value),
             Span::styled(
-                if self.type_dropdown_open { " ▲" } else { " ▼" },
+                if self.type_dropdown_open {
+                    " ▲"
+                } else {
+                    " ▼"
+                },
                 Style::default().add_modifier(Modifier::DIM),
             ),
         ]);
@@ -432,11 +438,7 @@ impl SyncPairFormView {
         };
         Clear.render(area, buf);
         let list = List::new(items)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title("Select Type"),
-            )
+            .block(Block::default().borders(Borders::ALL).title("Select Type"))
             .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
             .highlight_symbol("> ");
         let mut state = ListState::default();

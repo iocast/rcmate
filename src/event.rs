@@ -423,6 +423,11 @@ impl EventHandler {
             .ok_or_eyre("Failed to receive event")
     }
 
+    /// Returns an event that is already queued, without waiting.
+    pub fn try_next(&mut self) -> Option<Event> {
+        self.receiver.try_recv().ok()
+    }
+
     /// Queue an app event to be sent to the event receiver.
     pub fn send(&mut self, app_event: AppEvent) {
         let _ = self.sender.send(Event::App(app_event));
@@ -453,6 +458,9 @@ impl EventTask {
         // FIX: EventStream::new() returns a Result, so we must unwrap it with `?`
         let mut reader = crossterm::event::EventStream::new();
         let mut tick = tokio::time::interval(tick_rate);
+        // If the UI falls behind, don't fire the missed ticks in a burst:
+        // they would only queue up more redraws ahead of the user's keys.
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             let tick_delay = tick.tick();

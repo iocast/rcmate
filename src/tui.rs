@@ -15,8 +15,8 @@ use crate::{
     app::App,
     event::Severity,
     views::{
-        ViewAction, about::AboutView, error::ErrorView, main::MainView, options::OptionsView, progress::ProgressView,
-        settings_form::SettingsFormView, sync_pair_form::SyncPairFormView,
+        ViewAction, about::AboutView, error::ErrorView, main::MainView, options::OptionsView,
+        progress::ProgressView, settings_form::SettingsFormView, sync_pair_form::SyncPairFormView,
     },
 };
 

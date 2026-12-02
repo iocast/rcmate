@@ -8,9 +8,9 @@ use color_eyre::Result;
 use color_eyre::eyre::{Context, eyre};
 use crossterm::style::Stylize;
 use ed25519_dalek::{Signature, VerifyingKey};
-use signature::Verifier;
 use semver::Version;
 use serde::Deserialize;
+use signature::Verifier;
 use std::io::{self, IsTerminal, Write};
 
 const REPO: &str = "iocast/rcmate";
@@ -49,7 +49,9 @@ fn asset_name() -> Result<&'static str> {
         // The macOS asset is x86_64 only; Apple Silicon runs it through Rosetta.
         ("macos", _) => Ok("rcmate-macos"),
         ("windows", "x86_64") => Ok("rcmate-windows.exe"),
-        (os, arch) => Err(eyre!("No prebuilt release for {os}/{arch}; build from source instead")),
+        (os, arch) => Err(eyre!(
+            "No prebuilt release for {os}/{arch}; build from source instead"
+        )),
     }
 }
 
@@ -128,7 +130,10 @@ struct Progress {
 
 impl Progress {
     fn new(total: u64) -> Self {
-        let mut progress = Self { total, last_percent: None };
+        let mut progress = Self {
+            total,
+            last_percent: None,
+        };
         progress.update(0);
         progress
     }
@@ -213,10 +218,16 @@ pub async fn run() -> Result<()> {
     let asset_name = asset_name()?;
     let client = client()?;
 
-    println!("Checking {} for updates...", format!("github.com/{REPO}").dark_grey());
+    println!(
+        "Checking {} for updates...",
+        format!("github.com/{REPO}").dark_grey()
+    );
     let newer = newer_releases(&client, &current).await?;
     let Some(latest) = newer.first() else {
-        println!("rcmate {} is up to date.", current.to_string().yellow().bold());
+        println!(
+            "rcmate {} is up to date.",
+            current.to_string().yellow().bold()
+        );
         return Ok(());
     };
     let latest_version = latest.version().expect("filtered on parseable versions");
@@ -250,7 +261,12 @@ pub async fn run() -> Result<()> {
         .assets
         .iter()
         .find(|a| a.name == sig_name)
-        .ok_or_else(|| eyre!("Release {} has no {sig_name} signature; not updating", latest.tag_name))?;
+        .ok_or_else(|| {
+            eyre!(
+                "Release {} has no {sig_name} signature; not updating",
+                latest.tag_name
+            )
+        })?;
 
     let exe = std::env::current_exe().context("Cannot locate the running rcmate binary")?;
     println!(
@@ -266,7 +282,12 @@ pub async fn run() -> Result<()> {
     println!("Downloading {} ({} KiB)...", asset.name, asset.size / 1024);
     let bytes = download(&client, asset, io::stdout().is_terminal()).await?;
     let signature = download(&client, sig_asset, false).await?;
-    verify(&public_key, &bytes, &signature, &format!("{asset_name} {}", latest.tag_name))?;
+    verify(
+        &public_key,
+        &bytes,
+        &signature,
+        &format!("{asset_name} {}", latest.tag_name),
+    )?;
     println!("{}", "Signature verified.".green());
 
     // Stage next to the target so the final swap stays on one filesystem.
@@ -334,7 +355,15 @@ mod tests {
 
     #[test]
     fn rejects_garbage_signature() {
-        assert!(verify(&test_key(), PAYLOAD, b"not a signature", "rcmate-linux v9.9.9").is_err());
+        assert!(
+            verify(
+                &test_key(),
+                PAYLOAD,
+                b"not a signature",
+                "rcmate-linux v9.9.9"
+            )
+            .is_err()
+        );
     }
 
     #[test]

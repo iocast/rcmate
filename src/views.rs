@@ -22,7 +22,11 @@ pub enum ViewAction {
 /// backslash-escape spaces, and some emit a `file://` URI. Most also append
 /// a trailing space or newline. Only the first line is kept.
 pub fn parse_dropped_path(text: &str) -> String {
-    let text = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let text = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
 
     if let Some(rest) = text.strip_prefix("file://") {
         // Drop the (usually empty) host part, keep the absolute path.
@@ -34,7 +38,11 @@ pub fn parse_dropped_path(text: &str) -> String {
         if text.len() >= 2 && text.starts_with(quote) && text.ends_with(quote) {
             let inner = &text[1..text.len() - 1];
             // Shell quoting of an embedded single quote: 'it'\''s'
-            return if quote == '\'' { inner.replace("'\\''", "'") } else { inner.to_string() };
+            return if quote == '\'' {
+                inner.replace("'\\''", "'")
+            } else {
+                inner.to_string()
+            };
         }
     }
 
@@ -78,25 +86,37 @@ mod tests {
 
     #[test]
     fn single_quoted_with_trailing_space() {
-        assert_eq!(parse_dropped_path("'/home/me/My Docs' "), "/home/me/My Docs");
+        assert_eq!(
+            parse_dropped_path("'/home/me/My Docs' "),
+            "/home/me/My Docs"
+        );
         assert_eq!(parse_dropped_path("'/tmp/it'\\''s'"), "/tmp/it's");
     }
 
     #[test]
     fn double_quoted() {
-        assert_eq!(parse_dropped_path("\"C:\\Users\\me\\My Docs\""), "C:\\Users\\me\\My Docs");
+        assert_eq!(
+            parse_dropped_path("\"C:\\Users\\me\\My Docs\""),
+            "C:\\Users\\me\\My Docs"
+        );
     }
 
     #[test]
     fn file_uri() {
-        assert_eq!(parse_dropped_path("file:///home/me/My%20Docs\r\n"), "/home/me/My Docs");
+        assert_eq!(
+            parse_dropped_path("file:///home/me/My%20Docs\r\n"),
+            "/home/me/My Docs"
+        );
         assert_eq!(parse_dropped_path("file://host/tmp/x"), "/tmp/x");
     }
 
     #[test]
     #[cfg(not(windows))]
     fn backslash_escaped() {
-        assert_eq!(parse_dropped_path("/home/me/My\\ Docs\n"), "/home/me/My Docs");
+        assert_eq!(
+            parse_dropped_path("/home/me/My\\ Docs\n"),
+            "/home/me/My Docs"
+        );
     }
 
     #[test]

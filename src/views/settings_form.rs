@@ -6,7 +6,9 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, StatefulWidget, Widget},
+    widgets::{
+        Block, Borders, Clear, List, ListItem, ListState, Paragraph, StatefulWidget, Widget,
+    },
 };
 use std::path::PathBuf;
 
@@ -146,9 +148,9 @@ impl SettingsFormView {
         }
 
         match key_event.code {
-            KeyCode::Esc => ViewAction::SwitchTo(crate::tui::View::Main(
-                crate::views::main::MainView,
-            )),
+            KeyCode::Esc => {
+                ViewAction::SwitchTo(crate::tui::View::Main(crate::views::main::MainView))
+            }
             KeyCode::Enter => {
                 if let Err(e) = self.save(app) {
                     let close = crate::tui::Action {
@@ -309,7 +311,11 @@ impl SettingsFormView {
         let line = Line::from(vec![
             Span::raw(value),
             Span::styled(
-                if self.level_dropdown_open { " ▲" } else { " ▼" },
+                if self.level_dropdown_open {
+                    " ▲"
+                } else {
+                    " ▼"
+                },
                 Style::default().add_modifier(Modifier::DIM),
             ),
         ]);

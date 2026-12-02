@@ -79,7 +79,9 @@ impl MainView {
                     name: "Delete both".to_string(),
                     description: "Enter: entry + bisync state".to_string(),
                     key_code: KeyCode::Enter,
-                    callback: std::sync::Arc::new(move |handler| handler.delete_sync_pair(idx, true)),
+                    callback: std::sync::Arc::new(move |handler| {
+                        handler.delete_sync_pair(idx, true)
+                    }),
                 };
                 let entry_only = Action {
                     name: "Entry only".to_string(),
@@ -336,10 +338,14 @@ impl MainView {
             ],
         )
         .header(header)
-        .block(Block::default().borders(Borders::ALL).title(match app.sort_key {
-            Some(key) => format!("Sync Pairs (sorted by {})  ", key.label()),
-            None => "Sync Pairs  ".to_string(),
-        }))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(match app.sort_key {
+                    Some(key) => format!("Sync Pairs (sorted by {})  ", key.label()),
+                    None => "Sync Pairs  ".to_string(),
+                }),
+        )
         .row_highlight_style(
             Style::default()
                 .fg(Color::Cyan)
