@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-02
+
+### Fixed
+- The TUI no longer freezes or falls further and further behind your key presses during a sync, especially with the progress view (`p`) open on a sync with many files.
+- Syncs no longer stall partway through when rclone logs a lot, for example during a bisync. rclone's log output now goes to rcmate's log file. A request to rclone that gets no answer now fails after 10 seconds instead of leaving the pair at `Syncing` forever.
+- Pressing `Ctrl+S` again while a sync pair is queued or syncing no longer starts a second job for it. The other selected pairs still start.
+- A sync that fails before rclone starts the job, for example because rclone is unreachable, now shows `Error` with the reason instead of staying at `Queued`.
+
 ## [0.6.1] - 2026-11-14
 
 ### Added
@@ -116,7 +124,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Automated cross-platform CI/CD pipeline (Linux, macOS, Windows) via GitHub Actions.
 - Project is dual-licensed under MIT and Apache-2.0.
 
-[unreleased]: https://github.com/iocast/rcmate/compare/v0.6.1...HEAD
+[unreleased]: https://github.com/iocast/rcmate/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/iocast/rcmate/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/iocast/rcmate/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/iocast/rcmate/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/iocast/rcmate/compare/v0.4.2...v0.5.0
